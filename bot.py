@@ -4,10 +4,11 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
 from flask import Flask
 
-# ======================== CONFIGURATION ========================
-BOT_TOKEN = "8625708443:AAFxt3jHjP-SAyGt40xcWk1Wxea2w2sanMA"
-ADMIN_IDS = [8213876129]
-PHONE_API = "https://black-base-0651.redzonexsus.workers.dev/search?q={query}"
+# ======================== CONFIGURATION (SECRETS REMOVED FOR SAFETY) ========================
+# Ye values Render.com ke Environment Variables se aayengi, isliye hack nahi honge!
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+ADMIN_IDS = [int(x) for x in os.environ.get("ADMIN_IDS", "0").split(",") if x]
+PHONE_API = os.environ.get("PHONE_API", "")
 
 DB_PATH = "osint_bot.db"
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
@@ -21,7 +22,7 @@ def run_web():
     port = int(os.environ.get('PORT', 8080))
     app_web.run(host='0.0.0.0', port=port)
 
-# ======================== DATABASE SETUP ========================
+# ======================== DATABASE SETUP =================-------
 def get_db():
     conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
@@ -78,10 +79,12 @@ def execute_search(query, stype):
         data = resp.json()
     except Exception as e: return f"❌ API Network Error: {str(e)[:50]}"
     
+    # Smart JSON Parser: API se jo bhi data aaye, saaf format me print karega
     def parse_data(d, indent=0):
         msg = ""
         if isinstance(d, dict):
             for k, v in d.items():
+                # Sensitive info chupayega
                 if k.lower() in ['powered_by', 'api_info', 'status', 'success']:
                     continue
                 if isinstance(v, (dict, list)):
@@ -147,7 +150,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user; msg = update.message.text
     
-    # Admin States
     if user.id in ADMIN_IDS:
         state = context.user_data.get('admin_state')
         if state == 'broadcast':
