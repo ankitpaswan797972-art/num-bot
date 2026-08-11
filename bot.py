@@ -5,7 +5,6 @@ from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQu
 from flask import Flask
 
 # ======================== CONFIGURATION (SECRETS REMOVED FOR SAFETY) ========================
-# Ye values Render.com ke Environment Variables se aayengi, isliye hack nahi honge!
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 ADMIN_IDS = [int(x) for x in os.environ.get("ADMIN_IDS", "0").split(",") if x]
 PHONE_API = os.environ.get("PHONE_API", "")
@@ -22,7 +21,7 @@ def run_web():
     port = int(os.environ.get('PORT', 8080))
     app_web.run(host='0.0.0.0', port=port)
 
-# ======================== DATABASE SETUP =================-------
+# ======================== DATABASE SETUP ========================
 def get_db():
     conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
@@ -44,6 +43,10 @@ def init_db():
     c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('new_user_bonus', '10')")
     c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('search_cost', '1')")
     c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('referral_reward', '5')")
+    # Default Admin Username and QR Code (Aap ise admin panel se change kar sakte hain)
+    c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('admin_username', 'redzone')")
+    c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('qr_code_url', 'https://z-cdn-media.chatglm.cn/files/cca4a8c8-3ade-4afe-ac3c-4a59a8322665.jpg?auth_key=1886456230-1b3053b312044416b1e4b2c8b486afaa-0-0494a582c6f24c55c787add85a50c0d1')")
+    
     c.execute('''CREATE TABLE IF NOT EXISTS apis (type TEXT PRIMARY KEY, url TEXT, is_active INTEGER DEFAULT 1)''')
     c.execute("INSERT OR IGNORE INTO apis (type, url, is_active) VALUES ('phone_info', ?, 1)", (PHONE_API,))
     db.commit(); db.close()
@@ -79,24 +82,18 @@ def execute_search(query, stype):
         data = resp.json()
     except Exception as e: return f"❌ API Network Error: {str(e)[:50]}"
     
-    # Smart JSON Parser: API se jo bhi data aaye, saaf format me print karega
     def parse_data(d, indent=0):
         msg = ""
         if isinstance(d, dict):
             for k, v in d.items():
-                # Sensitive info chupayega
-                if k.lower() in ['powered_by', 'api_info', 'status', 'success']:
-                    continue
+                if k.lower() in ['powered_by', 'api_info', 'status', 'success']: continue
                 if isinstance(v, (dict, list)):
                     msg += f"{'  '*indent}📌 {k.upper()}:\n"
                     msg += parse_data(v, indent+1)
-                else:
-                    msg += f"{'  '*indent}• {k}: {v}\n"
+                else: msg += f"{'  '*indent}• {k}: {v}\n"
         elif isinstance(d, list):
-            for item in d:
-                msg += parse_data(item, indent) + "\n"
-        else:
-            msg += f"{'  '*indent}{d}\n"
+            for item in d: msg += parse_data(item, indent) + "\n"
+        else: msg += f"{'  '*indent}{d}\n"
         return msg
 
     result_msg = parse_data(data)
@@ -124,10 +121,13 @@ async def show_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     db = get_db(); c = db.cursor()
     c.execute('SELECT * FROM users WHERE telegram_id = ?', (update.effective_user.id,)); u = c.fetchone(); db.close()
     text = f"🏠 Main Menu\n\n👤 {u['first_name']}\n🪙 Coins: {u['coins']}\n🔍 Searches: {u['total_searches']}\n"
+    
+    # Naye buttons add kiye hain: Buy Credits, Contact Admin, My Coins
     kb = [
         [InlineKeyboardButton("📱 Number → Info", callback_data="src_phone_info")],
-        [InlineKeyboardButton("🪙 My Coins", callback_data="menu_coins"), InlineKeyboardButton("👥 Refer & Earn", callback_data="menu_refer")],
-        [InlineKeyboardButton("📜 History", callback_data="menu_history"), InlineKeyboardButton("👤 Profile", callback_data="menu_profile")]
+        [InlineKeyboardButton("🪙 Show Credits", callback_data="menu_coins"), InlineKeyboardButton("💰 Buy Credits", callback_data="menu_buy")],
+        [InlineKeyboardButton("👥 Refer & Earn", callback_data="menu_refer"), InlineKeyboardButton("📜 History", callback_data="menu_history")],
+        [InlineKeyboardButton("👤 Profile", callback_data="menu_profile"), InlineKeyboardButton("📞 Contact Admin", callback_data="menu_contact")]
     ]
     if update.callback_query: await update.callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(kb))
     else: await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(kb))
@@ -141,11 +141,36 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("📥 Please send the Phone Number:\n\nExample: 987654321")
     elif data == "menu_coins":
         db = get_db(); c = db.cursor(); c.execute('SELECT coins FROM users WHERE telegram_id = ?', (user.id,)); u = c.fetchone(); db.close()
-        await q.edit_message_text(f"🪙 Coin Balance\n\n💰 Balance: {u['coins']}\n📋 Search Cost: {get_setting('search_cost')} coin")
+        await q.edit_message_text(f"🪙 Coin Balance\n\n💰 Balance: {u['coins']}\n📋 Search Cost: {get_setting('search_cost')} coin", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="menu_back")]]))
+    
+    # Naya Buy Credits Button
+    elif data == "menu_buy":
+        qr_url = get_setting('qr_code_url')
+        adm_usr = get_setting('admin_username')
+        text = "💰 <b>Buy Credits</b>\n\n1. Scan the QR code below to pay.\n2. After payment, click the button below to contact Admin.\n3. Send your payment screenshot to get credits!"
+        kb_buy = [
+            [InlineKeyboardButton("📞 Contact Admin", url=f"https://t.me/{adm_usr}")],
+            [InlineKeyboardButton("⬅️ Back", callback_data="menu_back")]
+        ]
+        try:
+            # QR Code image bhejne ke liye
+            await q.message.reply_photo(photo=qr_url, caption=text, parse_mode='HTML', reply_markup=InlineKeyboardMarkup(kb_buy))
+        except:
+            await q.edit_message_text("❌ QR Code not configured. Ask admin to set it.")
+            
+    # Naya Contact Admin Button
+    elif data == "menu_contact":
+        adm_usr = get_setting('admin_username')
+        kb_contact = [
+            [InlineKeyboardButton("👨‍💻 Message Admin", url=f"https://t.me/{adm_usr}")],
+            [InlineKeyboardButton("⬅️ Back", callback_data="menu_back")]
+        ]
+        await q.edit_message_text("📞 <b>Contact Admin</b>\n\nIf you have any issues or need to buy credits, click the button below to message the admin.", reply_markup=InlineKeyboardMarkup(kb_contact), parse_mode='HTML')
+        
     elif data == "menu_refer":
         db = get_db(); c = db.cursor(); c.execute('SELECT * FROM users WHERE telegram_id = ?', (user.id,)); u = c.fetchone(); db.close()
         bot_user = await context.bot.get_me(); link = f"https://t.me/{bot_user.username}?start=ref_{u['referral_code']}"
-        await q.edit_message_text(f"👥 Refer & Earn\n\n🔗 Link: {link}\n👥 Referrals: {u['total_referrals']}\n💰 Reward: {get_setting('referral_reward')} coins/referral")
+        await q.edit_message_text(f"👥 Refer & Earn\n\n🔗 Link: {link}\n👥 Referrals: {u['total_referrals']}\n💰 Reward: {get_setting('referral_reward')} coins/referral", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="menu_back")]]))
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user; msg = update.message.text
@@ -164,6 +189,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 c.execute('UPDATE users SET coins = coins + ? WHERE telegram_id = ?', (amt, uid)); db.commit(); db.close(); context.user_data['admin_state'] = None
                 return await update.message.reply_text(f"✅ Added {amt} coins to {uid}.")
             except: return await update.message.reply_text("❌ Invalid format. Use: UserID Amount")
+        elif state == 'set_admin':
+            db = get_db(); c = db.cursor()
+            # Remove @ if user typed it
+            clean_msg = msg.replace("@", "")
+            c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('admin_username', ?)", (clean_msg,))
+            db.commit(); db.close(); context.user_data['admin_state'] = None
+            return await update.message.reply_text(f"✅ Admin username updated to @{clean_msg}")
+        elif state == 'set_qr':
+            db = get_db(); c = db.cursor()
+            c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('qr_code_url', ?)", (msg,))
+            db.commit(); db.close(); context.user_data['admin_state'] = None
+            return await update.message.reply_text("✅ QR Code URL updated!")
     
     stype = context.user_data.get('stype')
     if not stype: return await update.message.reply_text("Use /start to see menu.")
@@ -172,7 +209,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     db = get_db(); c = db.cursor(); c.execute('SELECT * FROM users WHERE telegram_id = ?', (user.id,)); u = c.fetchone()
     cost = int(get_setting('search_cost', 1))
-    if u['coins'] < cost: return await update.message.reply_text("❌ Insufficient coins! Use /refer to earn.")
+    if u['coins'] < cost: return await update.message.reply_text("❌ Insufficient coins! Use /refer to earn or buy credits.")
     c.execute('UPDATE users SET coins = coins - ?, total_searches = total_searches + 1 WHERE id = ?', (cost, u['id']))
     masked = mask_query(cleaned, stype)
     c.execute('INSERT INTO searches (user_id, search_type, query_masked, status) VALUES (?, ?, ?, ?)', (u['id'], stype, masked, 'success'))
@@ -191,6 +228,7 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kb = [
         [InlineKeyboardButton("📊 Stats", callback_data="adm_stats"), InlineKeyboardButton("👥 Users", callback_data="adm_users")],
         [InlineKeyboardButton("📢 Broadcast", callback_data="adm_broadcast"), InlineKeyboardButton("🪙 Add Coins", callback_data="adm_addcoins")],
+        [InlineKeyboardButton("👨‍💻 Set Admin User", callback_data="adm_set_admin"), InlineKeyboardButton("🖼️ Set QR Code", callback_data="adm_set_qr")],
         [InlineKeyboardButton("🔌 APIs", callback_data="adm_apis")], [InlineKeyboardButton("⚙️ Settings", callback_data="adm_settings")]
     ]
     await update.message.reply_text("🔧 Admin Panel\n\nSelect an option:", reply_markup=InlineKeyboardMarkup(kb))
@@ -211,14 +249,18 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("📢 Send the message you want to broadcast."); context.user_data['admin_state'] = 'broadcast'
     elif data == "adm_addcoins":
         await q.edit_message_text("🪙 Send User ID and Amount separated by space.\nExample: 123456789 50"); context.user_data['admin_state'] = 'addcoins'
+    elif data == "adm_set_admin":
+        await q.edit_message_text("👨‍💻 Send the new Admin Username (without @):"); context.user_data['admin_state'] = 'set_admin'
+    elif data == "adm_set_qr":
+        await q.edit_message_text("🖼️ Send the new QR Code Image URL:"); context.user_data['admin_state'] = 'set_qr'
     elif data == "adm_apis":
         db = get_db(); c = db.cursor(); c.execute('SELECT * FROM apis'); apis = c.fetchall(); db.close()
         msg = "🔌 APIs Config:\n\n"
         for a in apis: msg += f"• {a['type']}:\n{a['url']}\n\n"
         await q.edit_message_text(msg)
     elif data == "adm_settings":
-        bonus = get_setting('new_user_bonus'); cost = get_setting('search_cost'); ref = get_setting('referral_reward')
-        await q.edit_message_text(f"⚙️ Settings\n\nNew User Bonus: {bonus}\nSearch Cost: {cost}\nReferral Reward: {ref}")
+        bonus = get_setting('new_user_bonus'); cost = get_setting('search_cost'); ref = get_setting('referral_reward'); adm_usr = get_setting('admin_username')
+        await q.edit_message_text(f"⚙️ Settings\n\nNew User Bonus: {bonus}\nSearch Cost: {cost}\nReferral Reward: {ref}\nAdmin Contact: @{adm_usr}")
 
 # ======================== MAIN ========================
 def main():
